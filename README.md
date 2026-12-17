@@ -1,5 +1,9 @@
 ﻿# Gemini Prompt Router
 
+> **Live Demo:** [https://gemini-prompt-router.mahifwk.workers.dev/](https://gemini-prompt-router.mahifwk.workers.dev/)
+>
+> Publicly accessible demo for testing intelligent Gemini model routing. Usage is subject to Google Gemini free-tier quotas, and analytics/request history are stored locally in each visitor's browser (`localStorage`).
+
 An intelligent AI model-routing and observability application built on **Cloudflare Workers** and the **Google Gemini Developer API**.
 
 Sending every prompt to an advanced reasoning model wastes resources and adds unnecessary latency on routine tasks, while sending every prompt to a lightweight model reduces quality on complex problems. **Gemini Prompt Router** addresses this by evaluating each prompt with the **Gemini Decisions API** (`gemini-decision-2`), obtaining calibrated routing probabilities, and selecting the appropriate generation model using a configurable confidence threshold.
@@ -294,4 +298,4 @@ Evaluates a prompt with `gemini-decision-2`, selects a generation model, and ret
 
 - **API Key Management:** Stored in `.dev.vars` locally (excluded via `.gitignore`). For production, configure `GEMINI_API_KEY` as an encrypted Cloudflare Worker secret.
 - **Access Control:** The application currently has no login or authentication; public deployment requires rate limiting and abuse protection to prevent exhausting the owner's Gemini quota.
-- **Deployment Status:** Not yet deployed. Planned deployment via Cloudflare Dashboard with GitHub integration (`0XpoeticX0/gemini-prompt-router`).
+- **Deployment Status:** Deployed at [https://gemini-prompt-router.mahifwk.workers.dev/](https://gemini-prompt-router.mahifwk.workers.dev/) via Cloudflare Workers & GitHub integration (`0XpoeticX0/gemini-prompt-router`).
