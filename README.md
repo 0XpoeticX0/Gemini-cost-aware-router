@@ -1,104 +1,45 @@
-﻿# Gemini Prompt Router
+﻿# Gemini Cost-Aware Router
 
-> **Live Demo:** [https://gemini-prompt-router.mahifwk.workers.dev/](https://gemini-prompt-router.mahifwk.workers.dev/)
+**Intelligent model selection for efficient, cost-aware AI inference.**
+
+> **Live Application:** [https://gemini-prompt-router.mahifwk.workers.dev/](https://gemini-prompt-router.mahifwk.workers.dev/)
 >
-> Publicly accessible demo for testing intelligent Gemini model routing. Usage is subject to Google Gemini free-tier quotas, and analytics/request history are stored locally in each visitor's browser (`localStorage`).
+> Publicly accessible instance of **Gemini Cost-Aware Router** for cost-aware AI model routing. Usage is subject to Google Gemini API quotas, and request history/analytics are stored locally in each visitor's browser (`localStorage`).
 
-An intelligent AI model-routing and observability application built on **Cloudflare Workers** and the **Google Gemini Developer API**.
+Sending every prompt to a heavy reasoning model creates unnecessary inference cost and latency on routine tasks, while defaulting to a lightweight model degrades quality on complex problems. **Gemini Cost-Aware Router** addresses this by scoring prompt complexity with the **Gemini Decisions API** (`gemini-decision-2`) and routing each request to either a fast model (`gemini-3.5-flash-lite`) or a reasoning model (`gemini-3.8-flash`) using a configurable confidence threshold.
 
-Sending every prompt to an advanced reasoning model wastes resources and adds unnecessary latency on routine tasks, while sending every prompt to a lightweight model reduces quality on complex problems. **Gemini Prompt Router** addresses this by evaluating each prompt with the **Gemini Decisions API** (`gemini-decision-2`), obtaining calibrated routing probabilities, and selecting the appropriate generation model using a configurable confidence threshold.
-
-![Gemini Prompt Router Architecture](docs/images/architecture.png)
-
-*Architecture overview: Cloudflare Workers serves the static Router Web UI and executes `/api/route`, scoring prompts with `gemini-decision-2` before routing to `gemini-3.5-flash-lite` or `gemini-3.8-flash`. Request history and analytics are persisted per browser in `localStorage`.*
+![Gemini Cost-Aware Router Architecture](docs/images/architecture.png)
 
 ---
 
 ## Table of Contents
 
-- [Project Background and Reference](#project-background-and-reference)
-- [Implemented Architecture](#implemented-architecture)
-- [Routing Logic](#routing-logic)
-- [Request Lifecycle](#request-lifecycle)
-- [Technology Stack](#technology-stack)
+- [Core Architecture](#core-architecture)
+- [Models Used](#models-used)
+- [Cost Optimization](#cost-optimization)
 - [Features](#features)
-- [Free-Tier Architecture and Cost](#free-tier-architecture-and-cost)
-- [Analytics Limitations](#analytics-limitations)
-- [Project Structure](#project-structure)
-- [Local Windows Setup](#local-windows-setup)
+- [Technology Stack](#technology-stack)
+- [Setup and Deployment](#setup-and-deployment)
 - [API Documentation](#api-documentation)
-- [Security and Deployment](#security-and-deployment)
+- [Limitations](#limitations)
 
 ---
 
-## Project Background and Reference
+## Core Architecture
 
-This project is conceptually inspired by Google's Codelab: [Routing Models with the Gemini Decisions API and API Gateway Model Routing](https://codelabs.developers.google.com/routing-models-api-gateway-decisions-api).
-
-Key concepts adapted from the Codelab:
-- **Decoupled evaluation and generation:** Separating prompt complexity scoring from response generation.
-- **Calibrated probabilities:** Using a dedicated decision model rather than asking a chat LLM to output routing JSON.
-- **Adjustable confidence thresholds:** Tuning the trade-off between speed/cost and reasoning depth.
-- **Dynamic model selection:** Routing each prompt to the tier best suited to its complexity.
-- **Observability:** Measuring model usage, latency, and estimated paid-equivalent cost.
-
-**Key architectural difference:** Rather than using managed Google Cloud API Gateway, this implementation runs on **Cloudflare Workers** with static assets and the **Google Gemini Developer API** (`@google/genai`) to maintain a zero-cost, serverless architecture.
-
----
-
-## Implemented Architecture
-
-### A. Router Web UI
-- Built with HTML, CSS, and Vanilla JavaScript (`public/index.html`, `public/styles.css`, `public/app.js`).
-- Four clickable sample prompts (*Python syntax*, *Code explanation*, *SQL optimization*, *System architecture*).
-- Prompt input with live character counter (`0 / 12000`).
-- Adjustable **Fast-Tier Confidence Threshold** slider (`0%–100%`, default `70%`).
-- Calibrated probability visualization, selected model display, and latency/token metrics.
-- Technical-document Markdown renderer with code-block copy buttons, Copy response, and Download `.md`.
-- Model status & quota monitor cards, plus the History & Config analytics dashboard.
-
-### B. Decision Scorer
-- **Model:** `gemini-decision-2`
-- Called via the Gemini Decisions API (`ai.decisions.create`) using `apiVersion: "v1beta"`.
-- Evaluates task complexity, reasoning depth, and technical difficulty, returning calibrated probabilities for `fast` and `reasoning`.
-- Scoring is completely separate from generation.
-
-### C. Generation Models
-- **Fast tier (`gemini-3.5-flash-lite`):** Intended for routine syntax lookups, simple explanations, formatting, and straightforward coding questions.
-- **Reasoning tier (`gemini-3.8-flash`):** Intended for complex coding, multi-step debugging, system architecture, and technical trade-off analysis.
-
----
-
-## Routing Logic
-
-```text
-P(fast) >= threshold  ->  Gemini 3.5 Flash-Lite (gemini-3.5-flash-lite)
-P(fast) <  threshold  ->  Gemini 3.8 Flash (gemini-3.8-flash)
-```
-
-- **Default threshold:** `70%` (`0.70`)
-- **Adjustable range:** `0%` to `100%` (`0.00` to `1.00`)
-- Raising the threshold makes reasoning-tier escalation more likely; lowering it makes fast-tier selection more likely.
-- The threshold does **not** guarantee any particular distribution; actual selection depends on the calibrated probabilities returned by `gemini-decision-2`.
-
-```mermaid
-flowchart LR
-    P["Prompt + Threshold"] --> D["gemini-decision-2<br/>Returns P(fast), P(reasoning)"]
-    D --> C{"P(fast) >= threshold?"}
-    C -->|Yes| F["gemini-3.5-flash-lite<br/>(Fast Tier)"]
-    C -->|No| R["gemini-3.8-flash<br/>(Reasoning Tier)"]
-```
-
----
-
-## Request Lifecycle
+1. The user submits a prompt and confidence threshold through the static web UI.
+2. **Cloudflare Workers** (`src/index.ts`) receives `POST /api/route` (while serving static assets from `./public` via `ASSETS` with `run_worker_first: ["/api/*"]`).
+3. The Worker calls the **Gemini Decisions API** (`gemini-decision-2`) to evaluate prompt complexity and obtain calibrated `fast` and `reasoning` probabilities.
+4. The Worker compares `P(fast) >= threshold` to select either `gemini-3.5-flash-lite` or `gemini-3.8-flash`.
+5. The selected Gemini model generates the response.
+6. The Worker returns the response, routing probabilities, latency breakdown, token usage, and stage status to the browser, which updates the UI and saves history in `localStorage`.
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor User
-    participant Browser as Browser UI (app.js)
-    participant Worker as Cloudflare Worker (index.ts)
+    participant Browser as Browser UI (public/app.js)
+    participant Worker as Cloudflare Worker (src/index.ts)
     participant Decision as Gemini Decisions API
     participant Gen as Gemini Generation API
 
@@ -106,7 +47,7 @@ sequenceDiagram
     Browser->>Worker: POST /api/route { prompt, threshold }
     Worker->>Decision: decisions.create(gemini-decision-2)
     Decision-->>Worker: P(fast), P(reasoning), decisionTokens
-    Note over Worker: Compare P(fast) >= threshold
+    Note over Worker: Select fast if P(fast) >= threshold, else reasoning
     Worker->>Gen: models.generateContent(selectedModel, prompt)
     Gen-->>Worker: responseText, usageMetadata
     Worker-->>Browser: JSON { probabilities, selectedModel, response, latency, tokens, stages }
@@ -115,130 +56,92 @@ sequenceDiagram
 
 ---
 
-## Technology Stack
+## Models Used
 
-| Layer | Technology |
-| :--- | :--- |
-| **Backend Runtime** | TypeScript, Cloudflare Workers |
-| **Static Hosting** | Cloudflare Static Assets (`./public`) |
-| **AI SDK & API** | `@google/genai`, Google Gemini Developer API, Gemini Decisions API |
-| **Frontend** | HTML, CSS, Vanilla JavaScript |
-| **Tooling** | Node.js, npm, Wrangler |
-| **Version Control** | Git, GitHub |
+| Role | Model ID | Purpose |
+| :--- | :--- | :--- |
+| **Decision** | `gemini-decision-2` | Evaluates prompt complexity and returns calibrated `fast` and `reasoning` probabilities |
+| **Fast** | `gemini-3.5-flash-lite` | Handles routine syntax lookups, simple explanations, and straightforward tasks |
+| **Reasoning** | `gemini-3.8-flash` | Handles complex coding, multi-step debugging, and system architecture |
+
+---
+
+## Cost Optimization
+
+Routing routine prompts to `gemini-3.5-flash-lite` avoids unnecessary calls to `gemini-3.8-flash` when a lightweight model is sufficient.
+
+In the **History & Config** tab, the **Estimated Cost Comparison** panel compares:
+- **All-Reasoning Baseline:** Observed generation input/output tokens priced at `gemini-3.8-flash` rates.
+- **Intelligent Routing:** Observed `gemini-decision-2` input tokens plus the selected generation model's token cost.
+
+> **Note:** These figures are **hypothetical paid-equivalent estimates** computed from observed token counts as a proxy, not independently benchmarked savings or actual cash spending. Incomplete records missing token counts are marked unavailable and excluded from comparable totals.
 
 ---
 
 ## Features
 
-### Router
-- Prompt testing with character counter and 4 sample prompts.
-- Adjustable confidence threshold (`0–100%`).
-- Real calibrated routing probabilities (`fast` and `reasoning`).
-- Dynamic generation model selection.
-- Technical-document Markdown rendering with copy/download controls.
-- Decision, generation, and total latency measurements.
-- Input/output token metrics.
-- Model status monitoring (green/red/neutral badges) and free-tier quota snapshot.
-- Concise, stage-aware API error messages (`429`, `503`, `401/403`, `404`, `400`).
-
-### History & Config
-- Total request counts and fast vs. reasoning distribution.
-- Per-model usage with request counts, success/failure counts, and token consumption.
-- Estimated paid-equivalent cost comparison and estimated savings.
-- Performance analytics (average latencies, fastest/slowest request).
-- Quota monitor table with low-RPD notice for `gemini-3.8-flash`.
-- Detailed 11-column request history with search, sorting, Clear History, and CSV export.
-- Active routing configuration summary.
+- **Adjustable routing confidence threshold:** `0%–100%` slider (default `70%`).
+- **Fast and reasoning model selection:** `P(fast) >= threshold` routes to `gemini-3.5-flash-lite`; otherwise `gemini-3.8-flash`.
+- **Sample prompts:** Four built-in prompts (*Python syntax*, *Code explanation*, *SQL optimization*, *System architecture*).
+- **Response rendering and controls:** Technical-document Markdown renderer (headings, tables, nested lists, fenced code blocks with language labels) with Copy response, Copy code block, Download `.md`, and Clear.
+- **Token usage and latency metrics:** Decision latency, generation latency, total latency, and input/output token counts.
+- **Request history and analytics:** Per-browser `localStorage` history, model usage distribution, success/failure counts, search, sorting, and **CSV export**.
+- **Model status & quota monitor:** Tracks locally observed success/failure states and displays a user-captured free-tier quota snapshot.
 
 ---
 
-## Free-Tier Architecture and Cost
+## Technology Stack
 
-- **Hosting:** Cloudflare Workers Free Plan.
-- **AI:** Google Gemini Developer API free tier.
-- **Zero-cost design:** No paid Google Cloud API Gateway, no Cloud Run, no paid database, and no paid external analytics dependencies. Zero cost depends on staying within free-tier eligibility, quotas, and service terms.
-
-### Captured Quota Snapshot
-
-| Model | RPM | TPM | RPD |
-|---|---:|---:|---:|
-| Gemini Decision 2 | 200 | 50,000 | 10,000 |
-| Gemini 3.5 Flash-Lite | 15 | 250,000 | 500 |
-| Gemini 3.8 Flash | 5 | 250,000 | 20 |
-
-*User-captured AI Studio quota snapshot, December 17, 2026. Not live remaining-quota measurements or universal limits.*
-
-### Cost Dashboard Methodology
-- Actual eligible free-tier API spending is **$0.00**.
-- Paid-equivalent cost is a hypothetical estimate using observed token counts as a proxy.
-- Estimated savings compare intelligent routing (including `gemini-decision-2` input overhead) against routing every comparable request to `gemini-3.8-flash`.
-- Records missing token data are marked unavailable and excluded from comparable cost totals rather than fabricated.
+- **Backend:** TypeScript, Cloudflare Workers (`wrangler.jsonc`)
+- **AI:** Google Gemini Developer API, Gemini Decisions API, `@google/genai`
+- **Frontend:** HTML, CSS, Vanilla JavaScript (`public/`)
+- **Tooling:** Node.js, npm, Wrangler
 
 ---
 
-## Analytics Limitations
+## Setup and Deployment
 
-- `localStorage` stores request history and model status separately in each browser; analytics are not globally shared between users.
-- Quota figures are captured snapshots, not live provider quota measurements.
-
----
-
-## Project Structure
-
-```text
-gemini-prompt-router/
-├── public/
-│   ├── index.html
-│   ├── styles.css
-│   └── app.js
-├── src/
-│   └── index.ts
-├── docs/
-│   └── images/
-│       └── architecture.png
-├── .gitignore
-├── package.json
-├── package-lock.json
-├── wrangler.jsonc
-└── README.md
-```
-
----
-
-## Local Windows Setup
+### Local Development (Windows PowerShell)
 
 1. **Clone and install dependencies:**
    ```powershell
-   git clone https://github.com/0XpoeticX0/gemini-prompt-router.git
-   cd gemini-prompt-router
+   git clone https://github.com/0XpoeticX0/Routing-Models-gemini-cost-aware-router.git
+   cd Routing-Models-gemini-cost-aware-router
    npm.cmd install
    ```
 
-2. **Get an API key** from [Google AI Studio](https://aistudio.google.com/) and create `.dev.vars` in the project root:
+2. **Configure local API key:**
+   Create `.dev.vars` in the project root (excluded by `.gitignore`):
    ```text
    GEMINI_API_KEY=YOUR_GEMINI_API_KEY
    ```
 
-3. **Run the local dev server:**
+3. **Start the local dev server:**
    ```powershell
    npx.cmd wrangler dev
    ```
+   Open `http://localhost:8787`.
 
-4. **Open:**
-   ```text
-   http://localhost:8787
-   ```
+### Cloudflare Workers Deployment
+
+- Configured in `wrangler.jsonc` (`main: "src/index.ts"`, `assets.directory: "./public"`, `run_worker_first: ["/api/*"]`).
+- Store the production API key as an encrypted Worker secret:
+  ```powershell
+  npx.cmd wrangler secret put GEMINI_API_KEY
+  ```
+- Deploy with:
+  ```powershell
+  npm.cmd run deploy
+  ```
 
 ---
 
 ## API Documentation
 
 ### `GET /api/health`
-Returns service status and configured model identifiers (`gemini-decision-2`, `gemini-3.5-flash-lite`, `gemini-3.8-flash`).
+Returns service status and configured model IDs (`gemini-decision-2`, `gemini-3.5-flash-lite`, `gemini-3.8-flash`).
 
 ### `POST /api/route`
-Evaluates a prompt with `gemini-decision-2`, selects a generation model, and returns the generated response with stage telemetry.
-
 **Request:**
 ```json
 {
@@ -247,55 +150,22 @@ Evaluates a prompt with `gemini-decision-2`, selects a generation model, and ret
 }
 ```
 
-**Sanitized Success Response:**
-```json
-{
-  "success": true,
-  "decisionModel": "gemini-decision-2",
-  "selectedTier": "fast",
-  "selectedModel": "gemini-3.5-flash-lite",
-  "threshold": 0.7,
-  "probabilities": {
-    "fast": 0.9852,
-    "reasoning": 0.0148
-  },
-  "routingExplanation": "Fast-tier probability met or exceeded the configured threshold.",
-  "response": "...",
-  "latency": {
-    "decisionMs": 1936,
-    "generationMs": 9452,
-    "totalMs": 11389
-  },
-  "tokens": {
-    "input": 16,
-    "output": 127,
-    "total": 143
-  },
-  "decisionTokens": {
-    "input": 12,
-    "output": 0,
-    "total": 12
-  },
-  "stages": {
-    "decision": { "status": "success", "model": "gemini-decision-2", "latencyMs": 1936 },
-    "generation": { "status": "success", "model": "gemini-3.5-flash-lite", "latencyMs": 9452 }
-  },
-  "timestamp": "2026-12-17T14:57:30.224Z"
-}
-```
+**Success Response (`200 OK`):**
+Returns `success: true`, `decisionModel`, `selectedTier`, `selectedModel`, `threshold`, `probabilities` (`fast`, `reasoning`), `routingExplanation`, `response`, `latency` (`decisionMs`, `generationMs`, `totalMs`), `tokens` (`input`, `output`, `total`), `decisionTokens`, `stages` (`decision`, `generation`), and `timestamp`.
 
-**Error Responses & Model Status Handling:**
-- `429`: `"Free quota or rate limit reached. Try again later."` (`429 · Quota reached`)
-- `503`: `"<Model> is temporarily overloaded. Try again later."` (`503 · Temporary overload`)
-- `401 / 403`: `"Gemini API authentication failed. Check API access."`
-- `404`: `"Requested model is unavailable."`
-- `400`: `"Invalid request. Check your prompt or request settings."`
-- If the Decision stage fails, generation is marked `not_attempted`. If generation fails, Decision status and routing probabilities are preserved.
+**Error Handling:**
+- `400`: Invalid JSON, prompt length outside `1–12,000` characters, threshold outside `0–1`, or invalid API parameter.
+- `401 / 403`: Gemini API authentication failure.
+- `404`: Requested model unavailable.
+- `413`: Request payload exceeds 50,000 bytes.
+- `429`: Free quota or rate limit reached.
+- `503`: Missing `GEMINI_API_KEY` or temporary model overload.
 
 ---
 
-## Security and Deployment
+## Limitations
 
-- **API Key Management:** Stored in `.dev.vars` locally (excluded via `.gitignore`). For production, configure `GEMINI_API_KEY` as an encrypted Cloudflare Worker secret.
-- **Access Control:** The application currently has no login or authentication; public deployment requires rate limiting and abuse protection to prevent exhausting the owner's Gemini quota.
-- **Deployment Status:** Deployed at [https://gemini-prompt-router.mahifwk.workers.dev/](https://gemini-prompt-router.mahifwk.workers.dev/) via Cloudflare Workers & GitHub integration (`0XpoeticX0/gemini-prompt-router`).
+- **Gemini API Quotas & Availability:** Subject to Google Gemini API rate limits, daily quotas, and model availability; free-tier quotas are neither unlimited nor guaranteed.
+- **Variable Latency:** End-to-end latency depends on both the decision call and generation model inference time.
+- **Browser-Local History:** Analytics and request history are stored in `localStorage` per browser and are not shared across users.
+- **Unauthenticated Public Access:** `/api/route` currently has no user authentication; public traffic can consume the project's API quota.
