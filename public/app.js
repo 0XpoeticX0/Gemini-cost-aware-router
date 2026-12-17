@@ -2,6 +2,7 @@ const routerContent = document.getElementById("router-content");
 const historyContent = document.getElementById("history-content");
 
 const HISTORY_KEY = "gemini-router-history";
+const MODEL_STATUS_KEY = "gemini-router-model-status";
 const MAX_HISTORY = 100;
 
 const samplePrompts = [
@@ -33,36 +34,178 @@ function escapeHTML(value) {
   })[char]);
 }
 
+let lastRawResponse = "";
+
+function formatInlineMarkdown(text) {
+  return escapeHTML(text)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/\*([^*]+)\*/g, "<em>$1</em>");
+}
+
 function renderMarkdown(markdown) {
   const codeBlocks = [];
+  const raw = String(markdown ?? "");
 
-  const protectedText = String(markdown ?? "").replace(
-    /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g,
+  const withPlaceholders = raw.replace(
+    /```([a-zA-Z0-9_+-]*)\r?\n([\s\S]*?)```/g,
     (_, language, code) => {
       const index = codeBlocks.length;
-
+      const langLabel = language ? escapeHTML(language) : "text";
+      const trimmed = code.replace(/\r?\n$/, "");
       codeBlocks.push(
-        `<pre class="code-block"><code>${escapeHTML(code.trimEnd())}</code></pre>`
+        `<div class="code-block-wrap">` +
+          `<div class="code-block-header">` +
+            `<span class="code-lang">${langLabel}</span>` +
+            `<button class="copy-code-btn" type="button" data-copy-code="${index}">Copy</button>` +
+          `</div>` +
+          `<pre><code>${escapeHTML(trimmed)}</code></pre>` +
+        `</div>`
       );
-
-      return `@@CODE_BLOCK_${index}@@`;
+      return `\n@@CODE_BLOCK_${index}@@\n`;
     }
   );
 
-  let html = escapeHTML(protectedText)
-    .replace(/^### (.*)$/gm, "<h3>$1</h3>")
-    .replace(/^## (.*)$/gm, "<h2>$1</h2>")
-    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-    .replace(/\*([^*]+)\*/g, "<em>$1</em>")
-    .replace(/`([^`]+)`/g, "<code>$1</code>")
-    .replace(/\n/g, "<br>");
+  const lines = withPlaceholders.split(/\r?\n/);
+  const out = [];
+  let i = 0;
 
-  html = html.replace(
-    /@@CODE_BLOCK_(\d+)@@/g,
-    (_, index) => codeBlocks[Number(index)] ?? ""
-  );
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
 
-  return html;
+    if (!trimmed) {
+      i += 1;
+      continue;
+    }
+
+    const codeMatch = trimmed.match(/^@@CODE_BLOCK_(\d+)@@$/);
+    if (codeMatch) {
+      out.push(codeBlocks[Number(codeMatch[1])] ?? "");
+      i += 1;
+      continue;
+    }
+
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      out.push("<hr>");
+      i += 1;
+      continue;
+    }
+
+    const headingMatch = trimmed.match(/^(#{1,4})\s+(.*)$/);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      out.push(`<h${level}>${formatInlineMarkdown(headingMatch[2])}</h${level}>`);
+      i += 1;
+      continue;
+    }
+
+    if (trimmed.startsWith(">")) {
+      const quoteLines = [];
+      while (i < lines.length && lines[i].trim().startsWith(">")) {
+        quoteLines.push(lines[i].trim().replace(/^>\s?/, ""));
+        i += 1;
+      }
+      out.push(`<blockquote>${quoteLines.map(formatInlineMarkdown).join("<br>")}</blockquote>`);
+      continue;
+    }
+
+    if (
+      trimmed.includes("|") &&
+      i + 1 < lines.length &&
+      /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(lines[i + 1])
+    ) {
+      const parseRow = row =>
+        row
+          .trim()
+          .replace(/^\|/, "")
+          .replace(/\|$/, "")
+          .split("|")
+          .map(cell => cell.trim());
+
+      const headers = parseRow(lines[i]);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].trim().includes("|") && !lines[i].trim().startsWith("@@CODE_BLOCK_")) {
+        rows.push(parseRow(lines[i]));
+        i += 1;
+      }
+      out.push(
+        `<div class="md-table-wrap"><table>` +
+          `<thead><tr>${headers.map(h => `<th>${formatInlineMarkdown(h)}</th>`).join("")}</tr></thead>` +
+          `<tbody>${rows.map(r => `<tr>${headers.map((_, idx) => `<td>${formatInlineMarkdown(r[idx] ?? "")}</td>`).join("")}</tr>`).join("")}</tbody>` +
+        `</table></div>`
+      );
+      continue;
+    }
+
+    if (/^\s*([-*+]|\d+\.)\s+/.test(line)) {
+      const listHtml = [];
+      const stack = [];
+
+      const closeToIndent = targetIndent => {
+        while (stack.length && stack[stack.length - 1].indent >= targetIndent) {
+          const top = stack.pop();
+          listHtml.push(`</li></${top.tag}>`);
+        }
+      };
+
+      while (i < lines.length) {
+        const l = lines[i];
+        const m = l.match(/^(\s*)([-*+]|\d+\.)\s+(.*)$/);
+        if (!m) break;
+        const indent = m[1].length;
+        const tag = /^\d+\./.test(m[2]) ? "ol" : "ul";
+        const content = formatInlineMarkdown(m[3]);
+
+        if (!stack.length || indent > stack[stack.length - 1].indent) {
+          stack.push({ tag, indent });
+          listHtml.push(`<${tag}><li>${content}`);
+        } else if (indent === stack[stack.length - 1].indent) {
+          if (stack[stack.length - 1].tag !== tag) {
+            const top = stack.pop();
+            listHtml.push(`</li></${top.tag}><${tag}><li>${content}`);
+            stack.push({ tag, indent });
+          } else {
+            listHtml.push(`</li><li>${content}`);
+          }
+        } else {
+          closeToIndent(indent + 1);
+          if (!stack.length || stack[stack.length - 1].tag !== tag) {
+            if (stack.length) {
+              const top = stack.pop();
+              listHtml.push(`</li></${top.tag}>`);
+            }
+            stack.push({ tag, indent });
+            listHtml.push(`<${tag}><li>${content}`);
+          } else {
+            listHtml.push(`</li><li>${content}`);
+          }
+        }
+        i += 1;
+      }
+      closeToIndent(0);
+      out.push(listHtml.join(""));
+      continue;
+    }
+
+    const paraLines = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !lines[i].trim().match(/^@@CODE_BLOCK_\d+@@$/) &&
+      !lines[i].trim().match(/^(#{1,4})\s+/) &&
+      !lines[i].trim().startsWith(">") &&
+      !lines[i].match(/^\s*([-*+]|\d+\.)\s+/) &&
+      !/^(-{3,}|\*{3,}|_{3,})$/.test(lines[i].trim())
+    ) {
+      paraLines.push(lines[i].trim());
+      i += 1;
+    }
+    out.push(`<p>${paraLines.map(formatInlineMarkdown).join(" ")}</p>`);
+  }
+
+  return out.join("\n");
 }
 
 function getHistory() {
@@ -85,6 +228,140 @@ function saveHistory(item) {
 
 function formatPercent(value) {
   return `${(value * 100).toFixed(2)}%`;
+}
+
+function getModelDisplayName(modelId) {
+  if (modelId === MODELS.decision) return "Gemini Decision 2";
+  if (modelId === MODELS.fast) return "Gemini 3.5 Flash-Lite";
+  if (modelId === MODELS.reasoning) return "Gemini 3.8 Flash";
+  return modelId || "Unknown model";
+}
+
+function getDefaultModelStatus() {
+  return {
+    [MODELS.decision]: {
+      role: "Routing classifier (Decision API)",
+      quota: "200 RPM / 50,000 TPM / 10,000 RPD",
+      tone: "neutral",
+      label: "Not used yet",
+      lastError: null,
+      lastSuccessAt: null,
+      successCount: 0,
+      failureCount: 0
+    },
+    [MODELS.fast]: {
+      role: "Fast-tier generation",
+      quota: "15 RPM / 250,000 TPM / 500 RPD",
+      tone: "neutral",
+      label: "Not used yet",
+      lastError: null,
+      lastSuccessAt: null,
+      successCount: 0,
+      failureCount: 0
+    },
+    [MODELS.reasoning]: {
+      role: "Reasoning-tier generation",
+      quota: "5 RPM / 250,000 TPM / 20 RPD",
+      tone: "neutral",
+      label: "Not used yet",
+      lastError: null,
+      lastSuccessAt: null,
+      successCount: 0,
+      failureCount: 0
+    }
+  };
+}
+
+function getModelStatusMap() {
+  const defaults = getDefaultModelStatus();
+  try {
+    const saved = JSON.parse(localStorage.getItem(MODEL_STATUS_KEY) || "{}");
+    if (!saved || typeof saved !== "object") return defaults;
+    Object.keys(defaults).forEach(modelId => {
+      if (saved[modelId] && typeof saved[modelId] === "object") {
+        defaults[modelId] = { ...defaults[modelId], ...saved[modelId] };
+      }
+    });
+    return defaults;
+  } catch {
+    return defaults;
+  }
+}
+
+function saveModelStatusMap(map) {
+  localStorage.setItem(MODEL_STATUS_KEY, JSON.stringify(map));
+}
+
+function recordModelOutcome(modelId, outcome) {
+  if (!modelId) return;
+  const map = getModelStatusMap();
+  if (!map[modelId]) return;
+  const entry = map[modelId];
+
+  if (outcome.status === "success") {
+    entry.tone = "green";
+    entry.label = "Last call successful";
+    entry.lastError = null;
+    entry.lastSuccessAt = outcome.timestamp || new Date().toISOString();
+    entry.successCount = (entry.successCount || 0) + 1;
+  } else {
+    if (outcome.category === "quota") {
+      entry.tone = "red";
+      entry.label = "Quota reached";
+    } else if (outcome.category === "overload") {
+      entry.tone = "red";
+      entry.label = "Failed";
+    } else {
+      entry.tone = "red";
+      entry.label = "Failed";
+    }
+    entry.lastError = outcome.shortStatus || "Request failed";
+    entry.failureCount = (entry.failureCount || 0) + 1;
+  }
+
+  saveModelStatusMap(map);
+}
+
+function renderModelStatusMonitor() {
+  const container = document.getElementById("model-status-monitor");
+  if (!container) return;
+  const map = getModelStatusMap();
+  const order = [MODELS.decision, MODELS.fast, MODELS.reasoning];
+
+  container.innerHTML = `
+    <div class="grid-3">
+      ${order.map(modelId => {
+        const s = map[modelId];
+        const pillClass =
+          s.tone === "green"
+            ? "status-pill-green"
+            : s.tone === "red"
+              ? "status-pill-red"
+              : "status-pill-neutral";
+        const lastOk = s.lastSuccessAt
+          ? new Date(s.lastSuccessAt).toLocaleString()
+          : "None yet";
+        return `
+          <div class="status-card">
+            <div class="status-card-header">
+              <strong>${escapeHTML(modelId)}</strong>
+              <span class="status-pill ${pillClass}">${escapeHTML(s.label)}</span>
+            </div>
+            <div class="status-card-meta">
+              <div><strong>Role:</strong> ${escapeHTML(s.role)}</div>
+              <div><strong>Captured quota:</strong> ${escapeHTML(s.quota)}</div>
+              <div><strong>Observed locally:</strong> ${s.successCount || 0} ok / ${s.failureCount || 0} failed</div>
+              <div><strong>Last success:</strong> ${escapeHTML(lastOk)}</div>
+            </div>
+            ${s.lastError ? `<div class="status-card-error">${escapeHTML(s.lastError)}</div>` : ""}
+          </div>
+        `;
+      }).join("")}
+    </div>
+    <p class="muted" style="font-size:12px;margin-top:12px;margin-bottom:0">
+      Quota limits above are a user-provided snapshot, not live remaining-quota measurements. Request counts reflect locally observed browser calls only.
+    </p>
+  `;
 }
 
 function renderRouter() {
@@ -202,18 +479,41 @@ function renderRouter() {
     </div>
 
     <div class="panel">
-      <h2>Model response</h2>
-      <div class="result muted" id="model-response">
+      <h2>Model Status & Quota Monitor</h2>
+      <p class="muted">Observed status and user-captured free-tier quota snapshot for each model.</p>
+      <div id="model-status-monitor"></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-header">
+        <div>
+          <h2>Model response</h2>
+          <p class="muted">Formatted technical output from the selected Gemini model.</p>
+        </div>
+        <div class="response-actions">
+          <span class="copy-feedback" id="copy-feedback"></span>
+          <button class="button-secondary" id="copy-response-btn" type="button" disabled>Copy response</button>
+          <button class="button-secondary" id="download-md-btn" type="button" disabled>Download .md</button>
+          <button class="button-secondary" id="clear-response-btn" type="button" disabled>Clear</button>
+        </div>
+      </div>
+      <div class="result markdown-body muted" id="model-response">
         Submit a prompt to see the actual Gemini response.
       </div>
     </div>
   `;
 
+  renderModelStatusMonitor();
+
   document.querySelectorAll("[data-sample]").forEach(button => {
     button.addEventListener("click", () => {
+      document.querySelectorAll("[data-sample]").forEach(b => {
+        b.classList.toggle("active", b === button);
+      });
       const sample = samplePrompts[Number(button.dataset.sample)];
       document.getElementById("prompt-input").value = sample.prompt;
       updateCharacterCount();
+      clearRouterResults();
     });
   });
 
@@ -233,6 +533,65 @@ function renderRouter() {
     "submit",
     handleSubmit
   );
+
+  document.getElementById("copy-response-btn").addEventListener("click", async () => {
+    if (!lastRawResponse) return;
+    await navigator.clipboard.writeText(lastRawResponse);
+    const fb = document.getElementById("copy-feedback");
+    fb.textContent = "Copied!";
+    setTimeout(() => { fb.textContent = ""; }, 2000);
+  });
+
+  document.getElementById("download-md-btn").addEventListener("click", () => {
+    if (!lastRawResponse) return;
+    const blob = new Blob([lastRawResponse], { type: "text/markdown;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `gemini-response-${new Date().toISOString().slice(0, 10)}.md`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  });
+
+  document.getElementById("clear-response-btn").addEventListener("click", () => {
+    clearRouterResults();
+  });
+
+  document.getElementById("model-response").addEventListener("click", async e => {
+    const btn = e.target.closest("[data-copy-code]");
+    if (!btn) return;
+    const codeEl = btn.closest(".code-block-wrap")?.querySelector("pre code");
+    if (!codeEl) return;
+    await navigator.clipboard.writeText(codeEl.textContent || "");
+    btn.textContent = "Copied!";
+    setTimeout(() => { btn.textContent = "Copy"; }, 1800);
+  });
+}
+
+function clearRouterResults() {
+  setMetric("fast-value", "--");
+  setMetric("reasoning-value", "--");
+  document.getElementById("fast-bar").style.width = "0%";
+  document.getElementById("reasoning-bar").style.width = "0%";
+  setMetric("selected-model", "Not evaluated");
+  setMetric("total-latency", "--");
+  setMetric("decision-latency", "--");
+  setMetric("generation-latency", "--");
+  setMetric("input-tokens", "--");
+  setMetric("output-tokens", "--");
+  document.getElementById("routing-explanation").textContent = "";
+  lastRawResponse = "";
+  const response = document.getElementById("model-response");
+  response.textContent = "Submit a prompt to see the actual Gemini response.";
+  response.classList.add("muted");
+  document.getElementById("copy-response-btn").disabled = true;
+  document.getElementById("download-md-btn").disabled = true;
+  document.getElementById("clear-response-btn").disabled = true;
+  const status = document.getElementById("request-status");
+  status.className = "muted";
+  status.textContent = "";
 }
 
 function updateCharacterCount() {
@@ -266,9 +625,13 @@ function displayResult(data) {
   document.getElementById("routing-explanation").textContent =
     data.routingExplanation;
 
+  lastRawResponse = String(data.response ?? "");
   const response = document.getElementById("model-response");
-  response.innerHTML = renderMarkdown(data.response);
+  response.innerHTML = renderMarkdown(lastRawResponse);
   response.classList.remove("muted");
+  document.getElementById("copy-response-btn").disabled = false;
+  document.getElementById("download-md-btn").disabled = false;
+  document.getElementById("clear-response-btn").disabled = false;
 }
 
 async function handleSubmit(event) {
@@ -282,12 +645,14 @@ async function handleSubmit(event) {
   const status = document.getElementById("request-status");
 
   if (!prompt) {
+    status.className = "status-banner status-banner-warning";
     status.textContent = "Please enter a prompt.";
     return;
   }
 
   button.disabled = true;
   button.textContent = "Analyzing and generating...";
+  status.className = "muted";
   status.textContent =
     "Gemini Decision 2 is evaluating your prompt. Please wait...";
 
@@ -304,9 +669,58 @@ async function handleSubmit(event) {
     });
 
     const data = await apiResponse.json();
+    const ts = data.timestamp || new Date().toISOString();
+
+    if (data.stages?.decision?.status === "success") {
+      recordModelOutcome(data.stages.decision.model || MODELS.decision, {
+        status: "success",
+        timestamp: ts
+      });
+    } else if (data.stages?.decision?.status === "failed") {
+      recordModelOutcome(data.stages.decision.model || MODELS.decision, {
+        status: "failed",
+        category: data.stages.decision.category || data.errorCategory,
+        shortStatus: data.stages.decision.shortStatus || data.shortStatus
+      });
+    }
+
+    if (data.stages?.generation?.status === "success") {
+      recordModelOutcome(data.stages.generation.model || data.selectedModel, {
+        status: "success",
+        timestamp: ts
+      });
+    } else if (data.stages?.generation?.status === "failed") {
+      recordModelOutcome(data.stages.generation.model || data.selectedModel, {
+        status: "failed",
+        category: data.stages.generation.category || data.errorCategory,
+        shortStatus: data.stages.generation.shortStatus || data.shortStatus
+      });
+    }
+
+    if (data.probabilities && data.selectedModel) {
+      setMetric("fast-value", formatPercent(data.probabilities.fast));
+      setMetric("reasoning-value", formatPercent(data.probabilities.reasoning));
+      document.getElementById("fast-bar").style.width =
+        `${data.probabilities.fast * 100}%`;
+      document.getElementById("reasoning-bar").style.width =
+        `${data.probabilities.reasoning * 100}%`;
+      setMetric("selected-model", data.selectedModel);
+      if (data.latency?.decisionMs !== undefined) {
+        setMetric("decision-latency", `${data.latency.decisionMs} ms`);
+      }
+      if (data.routingExplanation) {
+        document.getElementById("routing-explanation").textContent =
+          data.routingExplanation;
+      }
+    }
+
+    renderModelStatusMonitor();
 
     if (!apiResponse.ok || !data.success) {
-      throw new Error(data.error || "Gemini request failed.");
+      status.className = "status-banner status-banner-error";
+      status.textContent =
+        data.error || "Request failed. Please try again.";
+      return;
     }
 
     displayResult(data);
@@ -336,12 +750,14 @@ async function handleSubmit(event) {
       timestamp: data.timestamp
     });
 
+    status.className = "status-banner status-banner-success";
     status.textContent =
-      `Successfully routed to ${data.selectedModel}.`;
+      `Completed — ${getModelDisplayName(data.selectedModel)}.`;
 
     renderHistory();
 
   } catch (error) {
+    status.className = "status-banner status-banner-error";
     status.textContent =
       error instanceof Error ? error.message : "An unexpected error occurred.";
 
@@ -607,6 +1023,10 @@ function renderHistory() {
   });
 
   const currentReasoningRate = getReasoningRate(new Date().toISOString());
+  const modelStatusMap = getModelStatusMap();
+  const decStatus = modelStatusMap[MODELS.decision];
+  const fastStatus = modelStatusMap[MODELS.fast];
+  const reasoningStatus = modelStatusMap[MODELS.reasoning];
 
   historyContent.innerHTML = `
     <div class="panel">
@@ -674,6 +1094,7 @@ function renderHistory() {
           <strong>${MODELS.decision} <span class="badge">Decision</span></strong>
           <div class="usage-stats">
             <span>Requests: ${total} (100% of routed)</span>
+            <span>Success / Failed: ${decStatus.successCount || 0} / ${decStatus.failureCount || 0}</span>
             <span>Input tokens: ${formatInt(totalDecIn)}</span>
           </div>
         </div>
@@ -687,6 +1108,7 @@ function renderHistory() {
           <strong>${MODELS.fast} <span class="badge badge-fast">Fast</span></strong>
           <div class="usage-stats">
             <span>Requests: ${fastCount} (${fastPct}%)</span>
+            <span>Success / Failed: ${fastStatus.successCount || 0} / ${fastStatus.failureCount || 0}</span>
             <span>Input: ${formatInt(fastGenIn)}</span>
             <span>Output: ${formatInt(fastGenOut)}</span>
           </div>
@@ -701,6 +1123,7 @@ function renderHistory() {
           <strong>${MODELS.reasoning} <span class="badge badge-reasoning">Reasoning</span></strong>
           <div class="usage-stats">
             <span>Requests: ${reasoningCount} (${reasoningPct}%)</span>
+            <span>Success / Failed: ${reasoningStatus.successCount || 0} / ${reasoningStatus.failureCount || 0}</span>
             <span>Input: ${formatInt(reasoningGenIn)}</span>
             <span>Output: ${formatInt(reasoningGenOut)}</span>
           </div>
