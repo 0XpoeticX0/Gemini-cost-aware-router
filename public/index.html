@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#0b0d12">
+    <meta name="description" content="Intelligent Gemini AI Prompt Router">
+    <title>Gemini Prompt Router</title>
+    <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+    <div id="app">
+        <header class="topbar">
+            <div class="brand">
+                <span class="brand-icon">G</span>
+                <span>Gemini Prompt Router</span>
+            </div>
+            <span class="connection-status">
+                <span class="status-dot"></span>
+                System Ready
+            </span>
+        </header>
+
+        <main class="container">
+            <section class="hero">
+                <p class="eyebrow">INTELLIGENT MODEL ROUTING</p>
+                <h1>Route smarter.<br><span>Spend less.</span></h1>
+                <p>Automatically select the right Gemini model for every prompt.</p>
+            </section>
+
+            <nav class="tabs">
+                <button class="tab active" data-tab="router">Router</button>
+                <button class="tab" data-tab="history">History & Config</button>
+            </nav>
+
+            <section id="router" class="tab-content active">
+                <div id="router-content"></div>
+            </section>
+
+            <section id="history" class="tab-content">
+                <div id="history-content"></div>
+            </section>
+        </main>
+
+        <footer>
+            Gemini Prompt Router · Powered by Google Gemini API
+        </footer>
+    </div>
+
+    <script src="/app.js"></script>
+</body>
+</html>
