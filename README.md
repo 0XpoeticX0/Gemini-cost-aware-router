@@ -6,7 +6,9 @@
 >
 > Publicly accessible instance of **Gemini Cost-Aware Router** for cost-aware AI model routing. Usage is subject to Google Gemini API quotas, and request history/analytics are stored locally in each visitor's browser (`localStorage`).
 
-Sending every prompt to a heavy reasoning model creates unnecessary inference cost and latency on routine tasks, while defaulting to a lightweight model degrades quality on complex problems. **Gemini Cost-Aware Router** addresses this by scoring prompt complexity with the **Gemini Decisions API** (`gemini-decision-2`) and routing each request to either a fast model (`gemini-3.5-flash-lite`) or a reasoning model (`gemini-3.8-flash`) using a configurable confidence threshold.
+Sending every prompt to a powerful reasoning model can increase inference costs and response latency, even for simple, routine tasks. On the other hand, relying only on lightweight models can compromise response quality when handling complex prompts that require deeper reasoning. This creates a trade-off between cost efficiency and response quality in AI applications.
+
+**Gemini Cost-Aware Router** addresses this challenge by evaluating prompt complexity using the Gemini Decisions API (`gemini-decision-2`). Based on the resulting routing probabilities and a configurable confidence threshold, it dynamically selects either a fast model (`gemini-3.5-flash-lite`) for simpler tasks or a reasoning model (`gemini-3.8-flash`) for more complex requests. This approach aims to reduce unnecessary use of heavier models while maintaining response quality for complex tasks.
 
 ![Gemini Cost-Aware Router Architecture](docs/images/architecture.png)
 
